@@ -9,7 +9,7 @@
 <script>document.documentElement.classList.add('js')</script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..125,400..600&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..125,400..600&display=swap" rel="stylesheet" media="print" onload="this.media='all'"><noscript><link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..125,400..600&display=swap" rel="stylesheet"></noscript>
 <style>
 :root{
   color-scheme:dark;
@@ -81,10 +81,10 @@ img,video{display:block}
 .stage .halo img{height:100%;object-fit:fill}
 .stage img,.stage video{position:absolute;top:0;left:0;width:100%;height:auto}
 .stage video{opacity:0}
-.stage.on #door{opacity:1}
+.stage.on .door{opacity:1}
 /* İmlecin altındaki kadraj arabanın tel çizgi hâlini gösterir */
-.stage #under{clip-path:inset(var(--ct,50%) var(--cr,50%) var(--cb,50%) var(--cl,50%))}
-.stage.see #under{opacity:1}
+.stage .under{clip-path:inset(var(--ct,50%) var(--cr,50%) var(--cb,50%) var(--cl,50%))}
+.stage.see .under{opacity:1}
 .peek{--n:14px;--k:#fff;mix-blend-mode:difference;position:absolute;left:0;top:0;opacity:0;will-change:transform}
 .stage.see .peek{opacity:1}
 .shade{position:absolute;inset:0;pointer-events:none;background:linear-gradient(to top,var(--page),transparent 24%)}
@@ -238,8 +238,8 @@ body:has(dialog[open]){overflow:hidden}
       <div class="halo" aria-hidden="true"><img src="media/halo.jpg" alt=""></div>
       <div class="reel">
       <picture><source media="(max-width:800px),(orientation:portrait)" srcset="media/hero-m.jpg"><img src="media/hero.jpg" alt="" width="1920" height="1080" fetchpriority="high"></picture>
-      <video id="door" muted playsinline preload="auto" aria-hidden="true"></video>
-      <video id="under" muted playsinline preload="none" aria-hidden="true"></video>
+      <video class="door" muted playsinline preload="auto" aria-hidden="true"></video>
+      <video class="under" muted playsinline preload="none" aria-hidden="true"></video>
       </div>
       <div class="peek" aria-hidden="true"></div>
     </div>
@@ -417,26 +417,54 @@ body:has(dialog[open]){overflow:hidden}
   });
 
   /* Giriş: kaydırma arabayı döndürür, kapıları ve motor kapağını açar */
-  const door = $('#door');
+  let door = $('.door');
   /* Videonun SCAN bölümünde araba durur ve tel çizgi gövdeyi sararak üstünden geçer; kaydırmanın HOLD aralığına yayılır */
   const SCAN = [165.5 / 357, 230 / 357], HOLD = [.42, .67];
   /* Cümlelerin geliş ve gidişi: açılış yazısız; ilki kapılar açılırken, ikincisi arka kaput açılmasını bitirirken */
   const SAY = [[[.3, .42], [.68, .77]], [[.87, .98]]];
-  let t = 0, last = 0, raf = 0, heroIn = true;
+  let under = $('.under'), t = 0, last = 0, raf = 0, heroIn = true;
   function swap() {
     put('lines', t.toFixed(4), () => words.forEach((ws, l) => ws.forEach((w, k) => {
       const at = ([a, b]) => ease(((t - a) / (b - a) - .45 * k / Math.max(1, ws.length - 1)) / .55), [gel, git] = SAY[l];
       w.style.transform = `translateY(${((1 - at(gel) - (git ? at(git) : 0)) * 125).toFixed(1)}%)`;
     })));
   }
+  /* Önce küçük sürüm (-s, 1 MB altı) inerken oynar; net sürüm arkada bütün olarak iner ve aynı karede onun yerine geçer. */
+  const on = (v, e) => new Promise(ok => v.addEventListener(e, ok, { once: true }));
+  const buffered = v => v.buffered.length ? v.buffered.end(v.buffered.length - 1) : 0;
+  async function quick(v, src) {
+    v.preload = 'auto'; v.src = src + '-s.mp4';
+    v.play().then(() => v.pause()).catch(() => {});  // iPhone oynatma istenmeden veri indirmez
+    if (v.readyState < 2) await Promise.race([on(v, 'loadeddata'), on(v, 'error')]);
+    for (let n = 0; n < 60 && !v.error && v.networkState !== 1 && buffered(v) < v.duration - .1; n++) await new Promise(ok => setTimeout(ok, 200));
+  }
+  async function sharp(old, src, signal) {
+    const res = await fetch(src + '.mp4', { signal });
+    if (!res.ok) throw res.status;
+    const v = old.cloneNode(), url = URL.createObjectURL(await res.blob());
+    v.muted = true; v.className = ''; v.src = url; old.before(v);  // hazır olana dek görünmeden bekler
+    v.play().then(() => v.pause()).catch(() => {});
+    try {
+      if (v.readyState < 2) await on(v, 'loadeddata');
+      v.pause(); v.currentTime = old.currentTime; await on(v, 'seeked');
+      signal.throwIfAborted();
+    } catch (e) { v.remove(); URL.revokeObjectURL(url); throw e; }
+    v.full = true; v.style.cssText = old.style.cssText; v.className = old.className;
+    setTimeout(() => { old.remove(); old.removeAttribute('src'); old.load(); }, 150);
+    return v;
+  }
+  let job;
   async function loadDoor() {
-    const src = `media/hero${small.matches ? '-m' : ''}.mp4`;
-    door.onloadeddata = () => { stage.classList.add('on'); loadUnder(); };
-    // Her sunucu videoda ileri geri gitmeyi desteklemez; dosyayı bütün olarak almak bunu garantiler.
-    if (location.protocol.startsWith('http')) {
-      try { door.src = URL.createObjectURL(await (await fetch(src)).blob()); return; } catch {}
-    }
-    door.src = src;
+    job?.abort(); job = new AbortController();
+    const { signal } = job, src = `media/hero${small.matches ? '-m' : ''}`, lens = !small.matches && fine.matches;
+    stage.classList.remove('on'); door.full = false;
+    door.onloadeddata = () => stage.classList.add('on');
+    try {
+      await quick(door, src); if (signal.aborted) return;
+      if (lens && !under.full) await quick(under, 'media/hero-x'); if (signal.aborted) return;
+      door = await sharp(door, src, signal); stage.classList.add('on');
+      if (lens && !under.full) under = await sharp(under, 'media/hero-x', signal);
+    } catch {}  // net sürüm inmezse küçük sürüm çalışmaya devam eder
   }
   function frame(now) {
     const dt = Math.min(.05, (now - last) / 1000); last = now;
@@ -446,21 +474,17 @@ body:has(dialog[open]){overflow:hidden}
     const [a, b] = HOLD;
     swap();
     if (door.duration) {
-      const [c, d] = SCAN, at = (t < a ? t / a * c : t < b ? c + (t - a) / (b - a) * (d - c) : d + (t - b) / (1 - b) * (1 - d)) * (door.duration - .05);
-      if (!door.seeking && Math.abs(door.currentTime - at) > .02) door.currentTime = at;
+      const [c, d] = SCAN, at = (t < a ? t / a * c : t < b ? c + (t - a) / (b - a) * (d - c) : d + (t - b) / (1 - b) * (1 - d)) * (door.duration - .05), end = door.full || door.networkState === 1 ? at : Math.min(at, Math.max(0, buffered(door) - .08));
+      if (!door.seeking && Math.abs(door.currentTime - end) > .02) door.currentTime = end;
     }
     peek(dt);
     raf = heroIn ? requestAnimationFrame(frame) : 0;
   }
   /* İmleç kadrajı: ikinci video aynı karede durur, yalnızca kutunun içi görünür. Yalnızca fareli ekranda yüklenir. */
-  const under = $('#under'), box = $('.peek'), fine = matchMedia('(hover:hover) and (pointer:fine)');
+  const box = $('.peek'), fine = matchMedia('(hover:hover) and (pointer:fine)');
   let mouse = null, px = .5, py = .55, open = 0;
   hero.addEventListener('pointermove', e => { if (e.pointerType === 'mouse') mouse = [e.clientX, e.clientY]; });
   hero.addEventListener('pointerleave', () => mouse = null);
-  function loadUnder() {
-    if (calm || small.matches || !fine.matches || under.src) return;
-    fetch('media/hero-x.mp4').then(r => r.blob()).then(b => under.src = URL.createObjectURL(b)).catch(() => under.src = 'media/hero-x.mp4');
-  }
   function peek(dt) {
     if (under.readyState < 2 || small.matches) return stage.classList.remove('see');
     const r = stage.getBoundingClientRect(); let gx = px, gy = py, want = 0;
@@ -810,7 +834,7 @@ body:has(dialog[open]){overflow:hidden}
     a.matches('.btn') && !calm ? setTimeout(go, 200) : go();  // düğmenin hareketi görünsün
   }));
   setLang(lang); lights();
-  document.fonts?.ready.then(() => setLang(lang));  // alt çizgi yazı tipi gelince yerine otursun
+  document.fonts?.addEventListener('loadingdone', () => setLang(lang));  // alt çizgi yazı tipi gelince yerine otursun
 })();
 </script>
 </body>
