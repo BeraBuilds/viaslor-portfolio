@@ -417,54 +417,32 @@ body:has(dialog[open]){overflow:hidden}
   });
 
   /* Giriş: kaydırma arabayı döndürür, kapıları ve motor kapağını açar */
-  let door = $('.door');
+  const door = $('.door');
   /* Videonun SCAN bölümünde araba durur ve tel çizgi gövdeyi sararak üstünden geçer; kaydırmanın HOLD aralığına yayılır */
   const SCAN = [165.5 / 357, 230 / 357], HOLD = [.42, .67];
   /* Cümlelerin geliş ve gidişi: açılış yazısız; ilki kapılar açılırken, ikincisi arka kaput açılmasını bitirirken */
   const SAY = [[[.3, .42], [.68, .77]], [[.87, .98]]];
-  let under = $('.under'), t = 0, last = 0, raf = 0, heroIn = true;
+  const under = $('.under');
+  let t = 0, last = 0, raf = 0, heroIn = true;
   function swap() {
     put('lines', t.toFixed(4), () => words.forEach((ws, l) => ws.forEach((w, k) => {
       const at = ([a, b]) => ease(((t - a) / (b - a) - .45 * k / Math.max(1, ws.length - 1)) / .55), [gel, git] = SAY[l];
       w.style.transform = `translateY(${((1 - at(gel) - (git ? at(git) : 0)) * 125).toFixed(1)}%)`;
     })));
   }
-  /* Önce küçük sürüm (-s, 1 MB altı) inerken oynar; net sürüm arkada bütün olarak iner ve aynı karede onun yerine geçer. */
-  const on = (v, e) => new Promise(ok => v.addEventListener(e, ok, { once: true }));
+  /* Video tam kalitede ve inerken oynar; kaydırma inen kısmın ötesine geçerse sahne orada bekler, indikçe yetişir. */
   const buffered = v => v.buffered.length ? v.buffered.end(v.buffered.length - 1) : 0;
-  async function quick(v, src) {
-    v.preload = 'auto'; v.src = src + '-s.mp4';
+  async function stream(v, src) {
+    v.preload = 'auto'; v.src = src;
     v.play().then(() => v.pause()).catch(() => {});  // iPhone oynatma istenmeden veri indirmez
-    if (v.readyState < 2) await Promise.race([on(v, 'loadeddata'), on(v, 'error')]);
-    for (let n = 0; n < 60 && !v.error && v.networkState !== 1 && buffered(v) < v.duration - .1; n++) await new Promise(ok => setTimeout(ok, 200));
+    while (v.src.endsWith(src) && !v.error && !(v.readyState && (v.networkState === 1 || buffered(v) > v.duration - .1))) await new Promise(ok => setTimeout(ok, 200));
   }
-  async function sharp(old, src, signal) {
-    const res = await fetch(src + '.mp4', { signal });
-    if (!res.ok) throw res.status;
-    const v = old.cloneNode(), url = URL.createObjectURL(await res.blob());
-    v.muted = true; v.className = ''; v.src = url; old.before(v);  // hazır olana dek görünmeden bekler
-    v.play().then(() => v.pause()).catch(() => {});
-    try {
-      if (v.readyState < 2) await on(v, 'loadeddata');
-      v.pause(); v.currentTime = old.currentTime; await on(v, 'seeked');
-      signal.throwIfAborted();
-    } catch (e) { v.remove(); URL.revokeObjectURL(url); throw e; }
-    v.full = true; v.style.cssText = old.style.cssText; v.className = old.className;
-    setTimeout(() => { old.remove(); old.removeAttribute('src'); old.load(); }, 150);
-    return v;
-  }
-  let job;
   async function loadDoor() {
-    job?.abort(); job = new AbortController();
-    const { signal } = job, src = `media/hero${small.matches ? '-m' : ''}`, lens = !small.matches && fine.matches;
-    stage.classList.remove('on'); door.full = false;
+    const src = `media/hero${small.matches ? '-m' : ''}.mp4`;
+    stage.classList.remove('on');
     door.onloadeddata = () => stage.classList.add('on');
-    try {
-      await quick(door, src); if (signal.aborted) return;
-      if (lens && !under.full) await quick(under, 'media/hero-x'); if (signal.aborted) return;
-      door = await sharp(door, src, signal); stage.classList.add('on');
-      if (lens && !under.full) under = await sharp(under, 'media/hero-x', signal);
-    } catch {}  // net sürüm inmezse küçük sürüm çalışmaya devam eder
+    await stream(door, src);
+    if (!small.matches && fine.matches && !under.src) stream(under, 'media/hero-x.mp4');  // imleç kutusu sırasını bekler
   }
   function frame(now) {
     const dt = Math.min(.05, (now - last) / 1000); last = now;
@@ -474,7 +452,7 @@ body:has(dialog[open]){overflow:hidden}
     const [a, b] = HOLD;
     swap();
     if (door.duration) {
-      const [c, d] = SCAN, at = (t < a ? t / a * c : t < b ? c + (t - a) / (b - a) * (d - c) : d + (t - b) / (1 - b) * (1 - d)) * (door.duration - .05), end = door.full || door.networkState === 1 ? at : Math.min(at, Math.max(0, buffered(door) - .08));
+      const [c, d] = SCAN, at = (t < a ? t / a * c : t < b ? c + (t - a) / (b - a) * (d - c) : d + (t - b) / (1 - b) * (1 - d)) * (door.duration - .05), end = door.networkState === 1 ? at : Math.min(at, Math.max(0, buffered(door) - .08));
       if (!door.seeking && Math.abs(door.currentTime - end) > .02) door.currentTime = end;
     }
     peek(dt);
@@ -486,7 +464,7 @@ body:has(dialog[open]){overflow:hidden}
   hero.addEventListener('pointermove', e => { if (e.pointerType === 'mouse') mouse = [e.clientX, e.clientY]; });
   hero.addEventListener('pointerleave', () => mouse = null);
   function peek(dt) {
-    if (under.readyState < 2 || small.matches) return stage.classList.remove('see');
+    if (under.readyState < 1 || small.matches || (under.networkState !== 1 && buffered(under) < door.currentTime + .1)) return stage.classList.remove('see');
     const r = stage.getBoundingClientRect(); let gx = px, gy = py, want = 0;
     if (mouse) {
       gx = (mouse[0] - r.left) / r.width; gy = (mouse[1] - r.top) / r.height;
